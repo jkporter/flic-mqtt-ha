@@ -119,3 +119,28 @@ These topics can also be used from Node-RED or other tools.
 - **No built-in reconnect.**
 
 It also only speaks MQTT 3.1.1. `mqttclient.js` is a small MQTT 5.0 client with Last Will, TLS, UTF-8, message properties, flow control, reason codes, keep-alive and automatic reconnect, and no global side effects.
+
+## Development and tests
+
+Only `main.js`, `mqttclient.js` and `config.js` go on the hub. The rest of the repository is for testing.
+
+The tests run the module in Node.js against a real MQTT 5 broker (Mosquitto). The hub's `buttons`, `datastore`, `hubinfo`, `flicapp` and `mdns` modules are replaced by fakes shaped like the Flic Hub Studio documentation. The tests need Node.js 18 or later, plus `mosquitto`, `mosquitto_passwd` and `openssl` on the PATH (on Debian or Ubuntu: `apt install mosquitto mosquitto-clients openssl`).
+
+```bash
+npm install
+npm test
+```
+
+Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835 (set `TEST_PORT_BASE` to move them):
+
+| Case | Checks |
+|---|---|
+| `plain`, `tls`, `mdns` | Discovery, state, presses, Duo, Twist, app messages, MQTT 5 message properties, cleanup of removed buttons, Home Assistant birth message, Last Will and reconnect, over a plain, TLS or mDNS-found connection |
+| `receive-max`, `max-qos`, `no-retain`, `packet-size`, `server-keepalive` | The client follows each broker limit announced in CONNACK |
+| `mqtt311` | A broker that only speaks MQTT 3.1.1 is refused with a clear message |
+
+Run a single case with `node test/all.js <case>`, or `node test/run.js <case>` to see its full output.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
