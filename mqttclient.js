@@ -15,7 +15,11 @@
 //   Maximum, Maximum QoS, Retain Available, Maximum Packet Size, Assigned
 //   Client Identifier.
 // - Handles DISCONNECT from the broker, logs reason codes and reason strings,
-//   keep-alive, connect timeout, reconnect with back-off.
+//   keep-alive, reconnect with back-off.
+// - Never waits forever: opening the connection (TCP, TLS and CONNACK) has a
+//   time limit (connectTimeout), and a QoS 1 publish the broker has not
+//   acknowledged within ackTimeout makes the client reconnect, so presses can
+//   not pile up behind a connection that looks alive but is not.
 // Not supported: QoS 2, topic aliases, enhanced authentication (AUTH).
 
 const CONNECT = 1, CONNACK = 2, PUBLISH = 3, PUBACK = 4, SUBSCRIBE = 8,
@@ -140,7 +144,9 @@ const packet = (type, flags, body) => [(type << 4) | flags, ...varint(body.lengt
  * options: host, port, clientId, username, password, keepAlive (s),
  *   tls: false | {ca, rejectUnauthorized},
  *   will: {topic, payload, retain, qos, contentType},
- *   reconnectMin / reconnectMax (ms)
+ *   reconnectMin / reconnectMax (ms),
+ *   connectTimeout (ms, default 10000): limit for TCP + TLS + CONNACK,
+ *   ackTimeout (ms, default 30000): limit for the broker's PUBACK
  */
 class Client {
   constructor(options) {
@@ -158,7 +164,7 @@ class Client {
   _resetSession() {
     // Limits announced by the broker in CONNACK (MQTT 5.0 defaults until then).
     this.server = { receiveMaximum: 65535, maximumQos: 2, retainAvailable: true, maximumPacketSize: 0, keepAlive: null };
-    this.inflight = {}; // pid -> topic of an unacknowledged QoS 1 publish
+    this.inflight = {}; // pid -> {topic, sent} of an unacknowledged QoS 1 publish
     this.inflightCount = 0;
     this.queue = [];    // QoS 1 publishes waiting for room in the Receive Maximum
   }
@@ -182,14 +188,23 @@ class Client {
   _open() {
     const o = this.opt;
     this.rx = [];
+    let socketUp = false;
     const onConnect = () => {
       if (this.sock !== sock) return;
+      socketUp = true;
       this._send(this._connectPacket());
-      this.connTimer = setTimeout(() => {
-        console.log("[mqtt] no CONNACK from broker, dropping connection");
-        this._drop();
-      }, 10000);
     };
+    // One time limit for the whole connect: TCP, TLS handshake and CONNACK.
+    // Without it a connection attempt to a host that does not answer (for
+    // example while the broker's machine reboots) can hang forever.
+    const limit = o.connectTimeout || 10000;
+    clearTimeout(this.connTimer);
+    this.connTimer = setTimeout(() => {
+      console.log(socketUp
+        ? `[mqtt] no CONNACK from broker within ${limit / 1000} s, dropping connection`
+        : `[mqtt] could not reach ${o.host}:${o.port} within ${limit / 1000} s`);
+      this._drop();
+    }, limit);
     let sock;
     try {
       if (o.tls) {
@@ -202,6 +217,7 @@ class Client {
       }
     } catch (e) {
       console.log(`[mqtt] connect failed: ${e}`);
+      clearTimeout(this.connTimer);
       this._scheduleReconnect();
       return;
     }
@@ -344,6 +360,19 @@ class Client {
         this._send([PINGREQ << 4, 0]);
       }, Math.floor(ka * 0.75));
     }
+    // Watchdog for unacknowledged QoS 1 publishes.
+    const ackLimit = this.opt.ackTimeout || 30000;
+    this.ackTimer = setInterval(() => {
+      const now = Date.now();
+      for (const pid of Object.keys(this.inflight)) {
+        const m = this.inflight[pid];
+        if (now - m.sent > ackLimit) {
+          console.log(`[mqtt] broker has not acknowledged ${m.topic} for ${Math.round((now - m.sent) / 1000)} s, reconnecting`);
+          this._drop();
+          return;
+        }
+      }
+    }, Math.max(250, Math.min(5000, Math.floor(ackLimit / 4))));
     console.log(`[mqtt] connected to ${this.opt.host}:${this.opt.port}${this.opt.tls ? " (TLS)" : ""} with MQTT 5.0`);
     this.emit("connect", props);
   }
@@ -367,8 +396,9 @@ class Client {
   _onPuback(body) {
     const pid = (body[0] << 8) | body[1];
     const code = body.length > 2 ? body[2] : 0;
-    const topic = this.inflight[pid];
-    if (topic === undefined) return;
+    const entry = this.inflight[pid];
+    if (entry === undefined) return;
+    const topic = entry.topic;
     delete this.inflight[pid];
     this.inflightCount--;
     // 0x10 = no matching subscribers, which is fine.
@@ -392,7 +422,7 @@ class Client {
       const { topic, build } = this.queue.shift();
       const pid = this.nextPid();
       if (this._send(build(pid))) {
-        this.inflight[pid] = topic;
+        this.inflight[pid] = { topic, sent: Date.now() };
         this.inflightCount++;
       }
     }
@@ -404,6 +434,7 @@ class Client {
     this.awaitingPong = false;
     clearTimeout(this.connTimer);
     clearInterval(this.pingTimer);
+    clearInterval(this.ackTimer);
     const s = this.sock;
     this.sock = null;
     if (s) { try { s.destroy ? s.destroy() : s.end(); } catch (e) { /* already closed */ } }

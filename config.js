@@ -12,6 +12,12 @@ module.exports = {
     password: "",
     keepAlive: 60,           // seconds
 
+    // Give up on a connection attempt (TCP, TLS and the broker's answer) after
+    // this many seconds and try again. Reconnect if the broker has not
+    // acknowledged a message for ackTimeout seconds.
+    connectTimeout: 10,
+    ackTimeout: 30,
+
     // TLS: set tls to true. For a self-signed broker certificate, paste the CA
     // certificate (PEM) into ca. rejectUnauthorized: false skips certificate checks.
     tls: false,

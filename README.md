@@ -99,6 +99,8 @@ These topics can also be used from Node-RED or other tools.
 - **MQTT 5 message properties:** every message is marked as UTF-8 text (Payload Format Indicator). JSON messages also carry `Content-Type: application/json`. Press events and app messages expire at the broker after 60 seconds (Message Expiry Interval), so a client that reconnects to an old session never gets a stale press. Retained state never expires.
 - **Broker limits:** the module follows the limits the broker sends when it connects: Receive Maximum (extra QoS 1 messages wait in a queue), Maximum QoS, Retain Available, Maximum Packet Size and Server Keep Alive. If the broker refuses the Last Will's QoS or retain flag, the module lowers them and connects again. The broker's reason codes and reason strings are written to the hub's console.
 - If the broker is unreachable, presses are not stored. The module reconnects with back-off, from 2 s up to 60 s.
+- **The module never waits forever.** A connection attempt (TCP, TLS and the broker's answer) is given up after `connectTimeout` seconds (default 10). If the broker hasn't acknowledged a message after `ackTimeout` seconds (default 30), the module reconnects. Without these, a reconnect attempt made while the broker's machine was rebooting could hang, and presses would silently stop.
+- **"Online" can be stale after a broker crash.** If the broker itself dies (power cut, forced reboot), it can't send the hub's Last Will, so the stored `online` status survives the restart even before the hub reconnects. The hub's console shows `[mqtt] connected …` once it is really back.
 
 ## Limitations
 
@@ -138,6 +140,7 @@ Each case starts its own broker with a throwaway CA, certificate and password fi
 | `plain`, `tls`, `mdns` | Discovery, state, presses, Duo, Twist, app messages, MQTT 5 message properties, cleanup of removed buttons, Home Assistant birth message, Last Will and reconnect, over a plain, TLS or mDNS-found connection |
 | `receive-max`, `max-qos`, `no-retain`, `packet-size`, `server-keepalive` | The client follows each broker limit announced in CONNACK |
 | `mqtt311` | A broker that only speaks MQTT 3.1.1 is refused with a clear message |
+| `connect-timeout`, `connack-timeout`, `ack-timeout` | The first connection hangs (TCP never opens, the broker never answers, or its acknowledgements are lost); the module reconnects by itself and presses get through again |
 
 Run a single case with `node test/all.js <case>`, or `node test/run.js <case>` to see its full output.
 

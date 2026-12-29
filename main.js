@@ -25,7 +25,7 @@ const hubinfo = require("hubinfo");
 const config = require("./config");
 const { Client } = require("./mqttclient");
 
-const VERSION = "3.0.0";
+const VERSION = "3.0.1";
 const ORIGIN = { name: "flic-mqtt-ha", sw: VERSION };
 
 let flicapp = null;
@@ -85,6 +85,8 @@ const mqtt = new Client({
   username: config.mqtt.username,
   password: config.mqtt.password,
   keepAlive: config.mqtt.keepAlive,
+  connectTimeout: (config.mqtt.connectTimeout || 10) * 1000,
+  ackTimeout: (config.mqtt.ackTimeout || 30) * 1000,
   tls: config.mqtt.tls ? { ca: config.mqtt.ca, rejectUnauthorized: config.mqtt.rejectUnauthorized } : false,
   clientId: `flic-mqtt-ha-${hubId}`,
   will: { topic: statusTopic, payload: "offline", retain: true, qos: 1 }

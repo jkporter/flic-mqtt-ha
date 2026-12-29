@@ -3,7 +3,7 @@
 const { spawnSync } = require("child_process");
 const path = require("path");
 
-const CASES = ["plain", "tls", "mdns", "receive-max", "max-qos", "no-retain", "packet-size", "server-keepalive", "mqtt311"];
+const CASES = ["plain", "tls", "mdns", "receive-max", "max-qos", "no-retain", "packet-size", "server-keepalive", "mqtt311", "connect-timeout", "connack-timeout", "ack-timeout"];
 const only = process.argv.slice(2);
 let failed = 0;
 for (const c of only.length ? only : CASES) {

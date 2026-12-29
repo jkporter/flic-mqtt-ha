@@ -10,6 +10,10 @@
 //   receive-max, max-qos, no-retain, packet-size, server-keepalive
 //                             broker limits announced in CONNACK
 //   mqtt311                   a broker that only speaks MQTT 3.1.1 is refused
+//   connect-timeout, connack-timeout, ack-timeout
+//                             the first connection hangs (TCP never opens, the
+//                             broker never answers CONNECT, or PUBACKs are
+//                             lost); the module must reconnect by itself
 //
 // Needs mosquitto, mosquitto_passwd and openssl on the PATH.
 "use strict";
@@ -33,7 +37,10 @@ const CASES = {
   "no-retain": { limits: true, mosquitto: "retain_available false\n" },
   "packet-size": { limits: true, mosquitto: "max_packet_size 400\n" },
   "server-keepalive": { limits: true, keepAlive: 60, mosquitto: "max_keepalive 3\n" },
-  mqtt311: { limits: true, v311: true }
+  mqtt311: { limits: true, v311: true },
+  "connect-timeout": { resilience: true, connectTimeout: 2, hangFirstSocket: true },
+  "connack-timeout": { resilience: true, connectTimeout: 2, swallowFirstConnection: true },
+  "ack-timeout": { resilience: true, ackTimeout: 2, dropFirstPubacks: true }
 };
 const C = CASES[CASE];
 if (!C) {
@@ -84,6 +91,8 @@ const cfg = fs.readFileSync(path.join(ROOT, "config.js"), "utf8")
   .replace("port: 0,", C.mdns ? "port: 0," : `port: ${PORT.relay},`)
   .replace('username: ""', 'username: "flic"').replace('password: ""', 'password: "sëcret"')
   .replace("keepAlive: 60", `keepAlive: ${C.keepAlive || 2}`)
+  .replace("connectTimeout: 10,", `connectTimeout: ${C.connectTimeout || 10},`)
+  .replace("ackTimeout: 30,", `ackTimeout: ${C.ackTimeout || 30},`)
   .replace("pressRelease: false", "pressRelease: true")
   .replace("tls: false", `tls: ${!!C.tls}`)
   .replace('ca: ""', `ca: ${JSON.stringify(C.tls ? fs.readFileSync(path.join(TMP, "ca.pem"), "utf8") : "")}`);
@@ -149,14 +158,64 @@ if (C.v311) {
 // like a network failure (which makes the broker send the Last Will).
 const upstream = C.v311 ? PORT.v311 : C.upstream || (C.tls ? PORT.tls : PORT.plain);
 const relaySockets = [];
+let relayConnections = 0;
 const relay = net.createServer((c) => {
+  const first = relayConnections++ === 0;
+  relaySockets.push(c);
+  if (first && C.swallowFirstConnection) {
+    // Accept the TCP connection, then never answer, like a broker that hangs.
+    c.on("error", () => {});
+    c.resume();
+    return;
+  }
   const up = net.connect(upstream, "127.0.0.1");
   c.pipe(up);
-  up.pipe(c);
+  if (first && C.dropFirstPubacks) up.pipe(dropPubacks()).pipe(c);
+  else up.pipe(c);
   const close = () => { c.destroy(); up.destroy(); };
   c.on("error", close); up.on("error", close); c.on("close", close); up.on("close", close);
-  relaySockets.push(c);
 });
+
+// Passes MQTT packets through, except PUBACK (the broker's acknowledgement of a
+// QoS 1 publish), which is dropped.
+function dropPubacks() {
+  const { Transform } = require("stream");
+  let buf = Buffer.alloc(0);
+  return new Transform({
+    transform(chunk, enc, done) {
+      buf = Buffer.concat([buf, chunk]);
+      for (;;) {
+        if (buf.length < 2) break;
+        let len = 0, mult = 1, i = 1, d;
+        do {
+          if (i >= buf.length) return done();
+          d = buf[i++];
+          len += (d & 127) * mult;
+          mult *= 128;
+        } while (d & 128);
+        if (buf.length < i + len) break;
+        const pkt = buf.subarray(0, i + len);
+        buf = buf.subarray(i + len);
+        if (pkt[0] >> 4 !== 4) this.push(pkt);
+      }
+      done();
+    }
+  });
+}
+
+// connect-timeout: the module's first TCP connection never opens and never
+// fails, like a SYN sent to a machine that is rebooting.
+if (C.hangFirstSocket) {
+  const real = net.createConnection;
+  let hung = false;
+  net.createConnection = function (opts, ...rest) {
+    if (!hung && opts && opts.port === PORT.relay) {
+      hung = true;
+      return new net.Socket();
+    }
+    return real.call(this, opts, ...rest);
+  };
+}
 
 const logs = [];
 const origLog = console.log;
@@ -189,7 +248,7 @@ async function main() {
   await waitForBroker();
   const obs = mqttLib.connect(`mqtt://127.0.0.1:${PORT.plain}`, { username: "ha", password: "ha", protocolVersion: 5 });
   await new Promise((r, j) => { obs.on("connect", r); obs.on("error", j); });
-  if (!C.limits) {
+  if (!C.limits && !C.resilience) {
     // A button deleted while the module was not running.
     obs.publish(`${B}/deadbeef0001/state`, '{"connected":false}', { retain: true });
     obs.publish("homeassistant/device/flic_deadbeef0001/config", '{"x":1}', { retain: true });
@@ -201,10 +260,46 @@ async function main() {
   msgs.length = 0;
 
   require(path.join(MOD, "main.js"));
+  if (C.resilience) return resilience();
   await sleep(C.limits ? 3000 : 1500);
 
   if (C.limits) return limits();
   return functional(obs);
+}
+
+async function resilience() {
+  const connects = () => logs.filter((l) => l.includes("with MQTT 5.0")).length;
+  const wanted = C.dropFirstPubacks ? 2 : 1; // ack-timeout: the first connection works, then stalls
+  const deadline = Date.now() + 25000;
+  while (connects() < wanted && Date.now() < deadline) await sleep(200);
+  assert(connects() >= wanted, `module did not reconnect by itself:\n${mqttLogs()}`);
+
+  switch (CASE) {
+    case "connect-timeout":
+      assert.match(mqttLogs(), /could not reach 127\.0\.0\.1:\d+ within 2 s/);
+      break;
+    case "connack-timeout":
+      assert.match(mqttLogs(), /no CONNACK from broker within 2 s/);
+      break;
+    case "ack-timeout":
+      assert.match(mqttLogs(), /broker has not acknowledged .* reconnecting/);
+      break;
+  }
+  // connect-timeout: the hung first socket never reaches the relay.
+  assert(relayConnections >= (C.hangFirstSocket ? 1 : 2), "a new connection was opened");
+  const stalls = () => logs.filter((l) => /broker has not acknowledged/.test(l)).length;
+  const stallsBefore = stalls();
+
+  // Presses work again after the recovery.
+  await sleep(500);
+  msgs.length = 0;
+  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, gesture: null }));
+  await sleep(800);
+  const events = find(`${B}/80e4da700001/event`);
+  assert.equal(events.length, 1, "press delivered after reconnecting");
+  assert.equal(JSON.parse(events[0].p).event_type, "single_press");
+  await sleep((C.ackTimeout || 2) * 1000 + 500);
+  assert.equal(stalls(), stallsBefore, "no further stalls after reconnecting");
 }
 
 async function limits() {
