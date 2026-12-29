@@ -164,7 +164,7 @@ npm install
 npm test
 ```
 
-Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835, plus 18840–18847 for the deploy tests (set `TEST_PORT_BASE` to move them):
+Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835, plus 18840–18848 for the deploy tests (set `TEST_PORT_BASE` to move them):
 
 | Case | Checks |
 |---|---|
