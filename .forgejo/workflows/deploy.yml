@@ -1,0 +1,32 @@
+# Tests the module, then uploads it to the Flic Hub. Setup: "Automatic deploy" in README.md.
+# The runner must be on the same network as the hub. GitHub ignores this folder.
+name: Deploy to Flic Hub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - main.js
+      - mqttclient.js
+      - package-lock.json
+      - "tools/**"
+      - ".forgejo/workflows/deploy.yml"
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: docker
+    container:
+      image: node:22-bookworm
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+      - name: Install the test broker
+        run: apt-get update && apt-get install -y --no-install-recommends mosquitto openssl
+      - run: npm ci
+      - run: npm test
+      - name: Deploy
+        run: node tools/deploy.js
+        env:
+          FLIC_HUB_IP: ${{ vars.FLIC_HUB_IP }}
+          FLIC_HUB_PASSWORD: ${{ secrets.FLIC_HUB_PASSWORD }}
+          FLIC_MODULE: ${{ vars.FLIC_MODULE }}

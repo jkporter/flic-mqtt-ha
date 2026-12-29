@@ -5,13 +5,15 @@
   "description": "Flic Hub Studio module: Flic buttons, Duo and Twist to Home Assistant over MQTT 5.0",
   "license": "MIT",
   "scripts": {
-    "test": "node test/all.js"
+    "test": "node test/all.js && node test/deploy.js",
+    "deploy": "node tools/deploy.js"
   },
   "engines": {
     "node": ">=18"
   },
   "devDependencies": {
     "aedes": "^0.51.3",
-    "mqtt": "^5.17.0"
+    "mqtt": "^5.17.0",
+    "node-datachannel": "^0.33.7"
   }
 }

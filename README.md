@@ -48,6 +48,37 @@ Home Assistant's own MQTT connection can stay on any version; to move it to 5 as
 
 Set `tls: true`; the port then defaults to 8883. For a broker with a self-signed certificate, paste the CA certificate (PEM) into `ca`. The certificate's name must match `host`. `rejectUnauthorized: false` turns off certificate checks, which is only meant for testing.
 
+## Automatic deploy
+
+`tools/deploy.js` uploads `main.js` and `mqttclient.js` to the hub and restarts the module. The workflow in `.forgejo/workflows/deploy.yml` runs it after the tests on every push to `main` that changes the module. Install the module by hand once first, as described above.
+
+- **`config.js` is never uploaded**, because the one on the hub holds your broker settings. When a new version adds a setting, add it to the hub's copy yourself.
+- **If the new version stops within 10 seconds**, or an upload fails, the old files are put back, the module is started again and the workflow fails. A broker that can't be reached doesn't count as a failure.
+- **"Restart after crash"** is turned on for the module at every deploy.
+
+### Forgejo setup
+
+1. Register a [Forgejo runner](https://forgejo.org/docs/latest/admin/actions/) with the label `docker` on a machine that can reach the hub on UDP port 1111. It also needs internet access.
+2. Push this repository to Forgejo, or add it as a pull mirror of GitHub. Turn on **Actions** in the repository's settings.
+3. Under **Settings → Actions**, add:
+   - the variable `FLIC_HUB_IP`: the hub's IP address (give the hub a fixed one in your router)
+   - the secret `FLIC_HUB_PASSWORD`: the password on the hub's label
+   - the variable `FLIC_MODULE`, only if your module isn't called `flic-mqtt-ha`
+4. Start the workflow once by hand from the **Actions** tab.
+
+Only let people you trust push to the Forgejo repository: workflows run on your network and can read the hub's password. Don't connect a runner on your network to a public GitHub repository, because a pull request from a stranger could then run code on it.
+
+### From your own computer
+
+```bash
+npm ci
+FLIC_HUB_IP=192.168.1.20 FLIC_HUB_PASSWORD=... npm run deploy
+```
+
+### How it talks to the hub
+
+It uses the same connection as the Flic Hub Studio web page: a WebRTC data channel with a password login. Flic doesn't document this, so a hub firmware update may break it. The login code is Flic's own. It is downloaded from `hubsdk.flic.io` and only used if its checksum matches the version this tool was written against.
+
 ## Automations
 
 Using the event entity:
@@ -133,7 +164,7 @@ npm install
 npm test
 ```
 
-Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835 (set `TEST_PORT_BASE` to move them):
+Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835, plus 18840–18847 for the deploy tests (set `TEST_PORT_BASE` to move them):
 
 | Case | Checks |
 |---|---|
@@ -142,7 +173,9 @@ Each case starts its own broker with a throwaway CA, certificate and password fi
 | `mqtt311` | A broker that only speaks MQTT 3.1.1 is refused with a clear message |
 | `connect-timeout`, `connack-timeout`, `ack-timeout` | The first connection hangs (TCP never opens, the broker never answers, or its acknowledgements are lost); the module reconnects by itself and presses get through again |
 
-Run a single case with `node test/all.js <case>`, or `node test/run.js <case>` to see its full output.
+`test/deploy.js` tests the deploy script against a fake hub that uses the server side of Flic's own login code. It needs internet access to download that code.
+
+Run a single module case with `node test/all.js <case>`, or `node test/run.js <case>` to see its full output.
 
 ## License
 
