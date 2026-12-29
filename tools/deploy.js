@@ -40,10 +40,17 @@ async function deploy({ module = "flic-mqtt-ha", root = ROOT, watchTime = 10000,
     const exited = event("exited", 2000);
     const { success } = await hub.request({ op: "kill", package: module });
     if (success) await exited;
-    const crashed = event("exited", watchTime);
-    await must({ op: "run", package: module, forceRestart: true, restartAfterCrash: true }, "start the module");
-    const lost = new Promise((_, reject) => hub.once("closed", reject));
-    if (await Promise.race([crashed, lost])) throw new Error("The module stopped right after it was started");
+    // Listen from before the start, but count watchTime from the hub's answer.
+    let onExit;
+    const crashed = new Promise((resolve) => { onExit = (msg) => { if (msg.package === module) resolve(true); }; });
+    hub.on("exited", onExit);
+    try {
+      await must({ op: "run", package: module, forceRestart: true, restartAfterCrash: true }, "start the module");
+      const lost = new Promise((_, reject) => hub.once("closed", reject));
+      if (await Promise.race([crashed, lost, sleep(watchTime)])) throw new Error("The module stopped right after it was started");
+    } finally {
+      hub.off("exited", onExit);
+    }
   };
 
   try {

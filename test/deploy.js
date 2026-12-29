@@ -55,7 +55,7 @@ async function fakeHub(opts = {}) {
     const pkg = "flic-mqtt-ha";
     let running = true;
 
-    dc.onMessage((raw) => {
+    dc.onMessage(async (raw) => {
       const data = Buffer.from(raw);
       if (!enc) {
         call("crypto_cpake_precalc", out, out + 64, w.subarray(32));
@@ -93,6 +93,7 @@ async function fakeHub(opts = {}) {
         assert.deepStrictEqual([req.package, req.forceRestart, req.restartAfterCrash], [pkg, true, true]);
         running = true;
         hub.starts++;
+        if (opts.slowRun) await new Promise((r) => setTimeout(r, 1500));   // longer than watchTime
         result();
         send({ op: "processStarted", pkg });
         send({ op: "print", package: pkg, text: "hello from the module" });
@@ -118,6 +119,10 @@ const CASES = {
     const { hub } = await run({ crash: true }, /stopped right after.*old version is running again/);
     assert.deepStrictEqual(hub.files, OLD);
     assert.strictEqual(hub.starts, 2);
+  },
+  async "notices a crash when the hub is slow to answer"() {
+    const { hub } = await run({ crash: true, slowRun: true }, /stopped right after.*old version is running again/);
+    assert.deepStrictEqual(hub.files, OLD);
   },
   async "puts the old version back after a failed upload"() {
     const { hub } = await run({ failSave: "main.js" }, /could not save flic-mqtt-ha\/main.js.*old version is running again/);
