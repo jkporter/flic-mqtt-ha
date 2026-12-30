@@ -6,6 +6,7 @@
 //   FLIC_HUB_IP        IP address or host name of the hub
 //   FLIC_HUB_PASSWORD  password on the hub's label
 //   FLIC_MODULE        name of the module in Flic Hub Studio (default flic-mqtt-ha)
+//   FLIC_DEBUG         set to 1 to log the connection in detail
 //
 // config.js is never touched: the one on the hub holds your broker settings.
 "use strict";
@@ -101,6 +102,7 @@ if (require.main === module) {
     console.error("Set FLIC_HUB_IP and FLIC_HUB_PASSWORD");
     process.exit(2);
   }
+  if (process.env.FLIC_DEBUG) require("node-datachannel").initLogger("Verbose", (level, text) => console.log(`${level} ${text}`));
   deploy({ host, password, module: FLIC_MODULE || undefined }).then(
     () => process.exit(0),
     (err) => { console.error(`Deploy failed: ${err.message}`); process.exit(1); });

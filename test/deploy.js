@@ -145,7 +145,10 @@ const CASES = {
     await run({ dropOnRun: true }, /connection to the hub was lost/);
   },
   async "reports an unreachable hub"() {
-    await assert.rejects(deploy({ host: "127.0.0.1", port: PORT, password: PASSWORD, timeout: 1500, log() {} }), /Could not connect to the hub/);
+    await assert.rejects(deploy({ host: "127.0.0.1", port: PORT, password: PASSWORD, timeout: 1500, log() {} }), /No answer from 127.0.0.1/);
+  },
+  async "reports a failed encrypted connection"() {
+    await run({}, /answered, but the encrypted connection failed/, { fingerprint: Array(32).fill("00").join(":") });
   }
 };
 

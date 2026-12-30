@@ -34,7 +34,7 @@ class HubClient extends EventEmitter {
     const { address } = await dns.lookup(host, 4);
 
     this.pc = new rtc.PeerConnection("deploy", { iceServers: [], maxMessageSize: 8388608 });
-    let step = "waiting-for-hub", secret, decryptor, timer;
+    let step = "waiting-for-hub", reached = false, secret, decryptor, timer;
 
     return new Promise((resolve, reject) => {
       this.fail = (err) => {
@@ -47,7 +47,9 @@ class HubClient extends EventEmitter {
       };
       const lost = () => this.fail(new Error(step === "ready" ? "The connection to the hub was lost"
         : step === "checking-password" ? "The hub closed the connection during login. Is the password right?"
-        : `Could not connect to the hub at ${address}, UDP port ${port}`));
+        : reached ? `The hub at ${address} answered, but the encrypted connection failed. Its firmware may be out of date`
+        : `No answer from ${address}, UDP port ${port}. Check the IP address, that "Enable SDK Access" is on for the hub ` +
+          "in the Flic app, that this computer is on the same network, and that no firewall or VPN is in the way"));
       timer = setTimeout(lost, timeout);
 
       const onMessage = (data) => {
@@ -83,6 +85,7 @@ class HubClient extends EventEmitter {
         }
       };
 
+      this.pc.onIceStateChange((s) => { if (s === "connected" || s === "completed") reached = true; });
       this.pc.onStateChange((s) => { if (s === "failed" || s === "closed" || s === "disconnected") lost(); });
       this.pc.onLocalDescription(() => {
         try {

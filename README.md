@@ -75,6 +75,10 @@ npm ci
 FLIC_HUB_IP=192.168.1.20 FLIC_HUB_PASSWORD=... npm run deploy
 ```
 
+In PowerShell, set the variables first: `$env:FLIC_HUB_IP = '192.168.1.20'` and `$env:FLIC_HUB_PASSWORD = '...'`.
+
+If the hub doesn't answer, check that **Enable SDK Access** is on for the hub in the Flic app, and that [Flic Hub Studio](https://hubsdk.flic.io/) can connect from the same computer. Set `FLIC_DEBUG` to `1` to log the connection in detail.
+
 ### How it talks to the hub
 
 It uses the same connection as the Flic Hub Studio web page: a WebRTC data channel with a password login. Flic doesn't document this, so a hub firmware update may break it. The login code is Flic's own. It is downloaded from `hubsdk.flic.io` and only used if its checksum matches the version this tool was written against.
@@ -164,7 +168,7 @@ npm install
 npm test
 ```
 
-Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835, plus 18840–18848 for the deploy tests (set `TEST_PORT_BASE` to move them):
+Each case starts its own broker with a throwaway CA, certificate and password file in a temp folder, on ports 18830–18835, plus 18840–18849 for the deploy tests (set `TEST_PORT_BASE` to move them):
 
 | Case | Checks |
 |---|---|
