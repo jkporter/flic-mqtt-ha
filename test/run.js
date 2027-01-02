@@ -93,7 +93,6 @@ const cfg = fs.readFileSync(path.join(ROOT, "config.js"), "utf8")
   .replace("keepAlive: 60", `keepAlive: ${C.keepAlive || 2}`)
   .replace("connectTimeout: 10,", `connectTimeout: ${C.connectTimeout || 10},`)
   .replace("ackTimeout: 30,", `ackTimeout: ${C.ackTimeout || 30},`)
-  .replace("pressRelease: false", "pressRelease: true")
   .replace("tls: false", `tls: ${!!C.tls}`)
   .replace('ca: ""', `ca: ${JSON.stringify(C.tls ? fs.readFileSync(path.join(TMP, "ca.pem"), "utf8") : "")}`);
 assert.notEqual(cfg, fs.readFileSync(path.join(ROOT, "config.js"), "utf8"), "config.js placeholders changed; update test/run.js");
@@ -227,6 +226,23 @@ const find = (t) => msgs.filter((m) => m.t === t);
 const last = (t) => find(t).slice(-1)[0];
 const B = "flic/lr12-345678";
 const B1 = list[0].bdaddr;
+const CLICK = "buttonSingleOrDoubleClickOrHold";
+const config = (id) => JSON.parse(last(`homeassistant/device/flic_${id}/config`).p);
+
+// Renders discovery templates with Jinja2, like Home Assistant does.
+const PY = `
+import json, sys, jinja2
+env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+env.filters["to_json"] = json.dumps
+print(json.dumps([env.from_string(t).render(value_json=json.loads(p)).strip() for t, p in json.load(sys.stdin)]))`;
+const render = (jobs) => JSON.parse(execFileSync("python3", ["-c", PY], { input: JSON.stringify(jobs) }));
+// What an event entity makes of the payloads it receives: null = ignored.
+const received = (cmp, payloads) => render(payloads.map((p) => [cmp.val_tpl, p])).map((r) => {
+  const e = JSON.parse(r);
+  if (!Object.keys(e).length) return null;
+  assert(cmp.evt_typ.includes(e.event_type), `${e.event_type} is declared`);
+  return e;
+});
 const press = (extra) => Object.assign({ bdaddr: B1, wasQueued: false, age: 0, buttonNumber: 0, isSingleClick: false, isDoubleClick: false, isHold: false }, extra);
 
 async function waitForBroker() {
@@ -293,11 +309,11 @@ async function resilience() {
   // Presses work again after the recovery.
   await sleep(500);
   msgs.length = 0;
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, gesture: null }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, gesture: null }));
   await sleep(800);
-  const events = find(`${B}/80e4da700001/event`);
+  const events = find(`${B}/event`);
   assert.equal(events.length, 1, "press delivered after reconnecting");
-  assert.equal(JSON.parse(events[0].p).event_type, "single_press");
+  assert.equal(JSON.parse(events[0].p).isSingleClick, true);
   await sleep((C.ackTimeout || 2) * 1000 + 500);
   assert.equal(stalls(), stallsBefore, "no further stalls after reconnecting");
 }
@@ -307,10 +323,10 @@ async function limits() {
     assert.match(mqttLogs(), /does not support MQTT 5\.0/);
     return;
   }
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, gesture: null }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, gesture: null }));
   await sleep(C.keepAlive ? 4000 : 500); // server-keepalive: let a few 3 s keep-alive periods pass
   const discovery = msgs.filter((m) => m.t.startsWith("homeassistant/device/") && m.p);
-  const events = find(`${B}/80e4da700001/event`);
+  const events = find(`${B}/event`);
   assert(/with MQTT 5\.0/.test(mqttLogs()), "connected with MQTT 5");
   assert.equal(events.length, 1, "press delivered");
   assert(!/exceed|protocol error|malformed/i.test(mosqLog), `broker complained:\n${mosqLog}`);
@@ -358,7 +374,7 @@ async function functional(obs) {
   assert.equal(disc.dev.name, "Kitchen");
   assert.equal(disc.dev.mdl, "Flic 2");
   assert.equal(disc.dev.via_device, "flic_hub_lr12-345678");
-  assert.deepEqual(disc.cmps["80e4da700001_button"].evt_typ, ["single_press", "multi_press", "long_press", "press", "release"]);
+  assert.deepEqual(disc.cmps["80e4da700001_button"].evt_typ, ["single_press", "multi_press", "long_press", "press_start", "press_end"]);
   assert(!disc.cmps["80e4da700001_small_button"]);
   for (const [k, c] of Object.entries(disc.cmps)) {
     assert(c.p, k);
@@ -375,23 +391,47 @@ async function functional(obs) {
   assert.equal(last(`${B}/deadbeef0001/state`).p, "", "stale state cleared");
   assert.equal(last("homeassistant/device/flic_deadbeef0001/config").p, "", "stale device removed");
 
-  // Presses, with the documented event field names
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, gesture: null }));
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isDoubleClick: true, wasQueued: true, age: 3 }));
-  fakeButtons.emit("buttonDown", press({}));
-  fakeButtons.emit("buttonUp", press({ gesture: null }));
+  // Availability: one retained message for all buttons; passive buttons only depend on the hub
+  const avail = () => JSON.parse(last(`${B}/availability`).p);
+  assert.deepEqual(avail(), { [B1]: "online", [list[1].bdaddr]: "offline" });
+  const entity = disc.cmps["80e4da700001_button"];
+  assert.equal(entity.avty_mode, "all");
+  assert.deepEqual(entity.avty.map((a) => a.t), [`${B}/status`, `${B}/availability`]);
+  const avTpl = entity.avty[1].val_tpl;
+  assert.deepEqual(render([[avTpl, last(`${B}/availability`).p], [avTpl, "{}"]]), ["online", "offline"]);
+  assert.deepEqual(config("80e4da700002").cmps["80e4da700002_button"].avty.map((a) => a.t), [`${B}/status`]);
+  fakeButtons.emit("buttonDisconnected", { bdaddr: B1 });
+  await sleep(200);
+  assert.equal(avail()[B1], "offline");
+  fakeButtons.emit("buttonReady", { bdaddr: B1 });
+  await sleep(200);
+  assert.equal(avail()[B1], "online");
+
+  // Presses: Flic's event objects, unchanged apart from the event name
+  const native = press({ isDoubleClick: true, wasQueued: true, age: 3 });
+  fakeButtons.emit("buttonDown", { bdaddr: B1, wasQueued: false, age: 0, buttonNumber: 0 });
+  fakeButtons.emit("buttonUp", { bdaddr: B1, wasQueued: false, age: 0, buttonNumber: 0 });
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, gesture: null }));
+  fakeButtons.emit(CLICK, native);
+  fakeButtons.emit(CLICK, press({ isHold: true }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, bdaddr: list[1].bdaddr }));
   await sleep(300);
-  let evs = find(`${B}/80e4da700001/event`).map((m) => JSON.parse(m.p));
-  assert.deepEqual(evs.map((e) => e.event_type), ["single_press", "multi_press", "press", "release"]);
-  assert.equal(evs[1].press_count, 2);
-  assert.equal(evs[0].press_count, undefined);
-  assert.equal(evs[1].age, 3);
-  assert.equal(evs[1].queued, true);
-  assert.deepEqual(find(`${B}/80e4da700001/action`).map((m) => m.p), ["single_press", "double_press", "press", "release"]);
-  assert(find(`${B}/80e4da700001/event`).every((m) => !m.r), "events not retained");
+  const sent = () => find(`${B}/event`).map((m) => m.p);
+  assert.deepEqual(JSON.parse(sent()[3]), Object.assign({ event: CLICK }, native));
+  let evs = received(entity, sent());
+  assert.deepEqual(evs.map((e) => e && e.event_type), ["press_start", "press_end", "single_press", "multi_press", "long_press", null]);
+  assert.equal(evs[3].press_count, 2);
+  assert.equal(evs[3].age, 3);
+  assert.equal(evs[2].press_count, undefined);
+  evs = received(config("80e4da700002").cmps["80e4da700002_button"], sent());
+  assert.deepEqual(evs.map((e) => e && e.event_type), [null, null, null, null, null, "single_press"]);
+  const dbl = disc.cmps["80e4da700001_trigger_double_press"];
+  assert.equal(dbl.type, "button_double_press");
+  assert.deepEqual(render(sent().map((p) => [dbl.val_tpl, p])).map((r) => r === dbl.pl), [false, false, false, true, false, false]);
+  assert(find(`${B}/event`).every((m) => !m.r), "events not retained");
 
   // MQTT 5 message properties
-  const evMsg = last(`${B}/80e4da700001/event`);
+  const evMsg = last(`${B}/event`);
   assert.equal(evMsg.props.contentType, "application/json");
   assert.equal(evMsg.props.payloadFormatIndicator, true);
   assert(evMsg.props.messageExpiryInterval > 0 && evMsg.props.messageExpiryInterval <= 60, "event expiry set");
@@ -400,9 +440,9 @@ async function functional(obs) {
 
   // Flic Duo: a small-button press turns the button into a Duo
   msgs.length = 0;
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, buttonNumber: 1, gesture: null, orientation: { x: 0, y: 0, z: 1 } }));
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, buttonNumber: 0, gesture: "left" }));
-  fakeButtons.emit("buttonSingleOrDoubleClickOrHold", press({ isSingleClick: true, buttonNumber: 0, gesture: "unrecognized" }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, buttonNumber: 1, gesture: null, orientation: { x: 0, y: 0, z: 1 } }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, buttonNumber: 0, gesture: "left" }));
+  fakeButtons.emit(CLICK, press({ isSingleClick: true, buttonNumber: 0, gesture: "unrecognized" }));
   await sleep(300);
   const duo = JSON.parse(last("homeassistant/device/flic_80e4da700001/config").p);
   assert.equal(duo.dev.mdl, "Flic Duo");
@@ -410,14 +450,13 @@ async function functional(obs) {
   assert(duo.cmps["80e4da700001_small_button"].evt_typ.includes("swipe_left"));
   assert.equal(duo.cmps["80e4da700001_trigger_small_single_press"].stype, "button_2");
   assert.equal(duo.cmps["80e4da700001_trigger_swipe_up"].type, "swipe_up");
-  assert.equal(duo.cmps["80e4da700001_trigger_small_double_press"].pl, "double_press");
+  assert.equal(duo.cmps["80e4da700001_trigger_small_double_press"].pl, "multi_press");
   assert(duo.cmps["80e4da700001_small_button"].evt_typ.includes("multi_press"));
-  const small = JSON.parse(last(`${B}/80e4da700001/small/event`).p);
-  assert.equal(small.event_type, "single_press");
-  assert.equal(small.button, "small");
-  assert.deepEqual(small.orientation, { x: 0, y: 0, z: 1 });
-  evs = find(`${B}/80e4da700001/event`).map((m) => JSON.parse(m.p));
-  assert.deepEqual(evs.map((e) => e.event_type), ["swipe_left"], "gesture mapped, unrecognized ignored");
+  evs = received(duo.cmps["80e4da700001_small_button"], sent());
+  assert.deepEqual(evs.map((e) => e && e.event_type), ["single_press", null, null], "small button only");
+  assert.deepEqual(evs[0].orientation, { x: 0, y: 0, z: 1 });
+  evs = received(duo.cmps["80e4da700001_button"], sent());
+  assert.deepEqual(evs.map((e) => e && e.event_type), [null, "swipe_left", null], "gesture mapped, unrecognized ignored");
   assert.equal(store.duo, '["80e4da700001"]', "Duo remembered in datastore");
 
   // buttonUpdated passes {button}; non-ASCII names survive
@@ -456,6 +495,7 @@ async function functional(obs) {
   fakeButtons.emit("buttonDeleted", { bdaddr: list[1].bdaddr });
   await sleep(300);
   assert.equal(last("homeassistant/device/flic_80e4da700002/config").p, "");
+  assert(!(list[1].bdaddr in avail()), "deleted button removed from availability");
 
   // Network failure -> Last Will, then reconnect
   relaySockets.forEach((c) => c.destroy());

@@ -36,14 +36,6 @@ module.exports = {
   // Must match the discovery prefix of Home Assistant's MQTT integration.
   discoveryPrefix: "homeassistant",
 
-  // "full": single_press, double_press and long_press. A single press is reported
-  //         about 0.5 s late, because the hub waits to see if a second press follows.
-  // "fast": single_press and long_press only, reported immediately.
-  clickMode: "full",
-
-  // Also send raw "press" (button down) and "release" (button up) events.
-  pressRelease: false,
-
   // Add device triggers (Automations > Device trigger) as well as the event entities.
   deviceTriggers: true,
 

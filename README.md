@@ -10,7 +10,7 @@ One device per Flic button. Each is linked to a "Flic Hub" device and has:
 
 | Entity | Type | Notes |
 |---|---|---|
-| *(button name)* | `event`, device class `button` | `event_type`: `single_press`, `multi_press` (a double press, with `press_count: 2`), `long_press` (plus `press` / `release` if enabled) |
+| *(button name)* | `event`, device class `button` | `event_type`: `single_press`, `multi_press` (a double press, with `press_count: 2`), `long_press`, `press_start` (button down), `press_end` (button up) |
 | Battery | `sensor`, device class `battery`, % | diagnostic |
 | Connected | `binary_sensor`, device class `connectivity` | diagnostic; its attributes hold the full button state (colour, passive mode, firmware, …) |
 | Device triggers | `device_automation` | "First button short pressed / double pressed / long pressed", if `deviceTriggers` is on |
@@ -26,7 +26,7 @@ Turning the Twist updates the number. Setting the number in Home Assistant sends
 
 **Flic app messages:** the "Flic Hub Studio message" action in the Flic app fires the hub's **Flic app message** event entity. The message text is in its `message` attribute.
 
-The hub device also has an **MQTT bridge** connectivity sensor. All entities become *unavailable* when the hub loses its broker connection. This works through the MQTT Last Will message.
+The hub device also has an **MQTT bridge** connectivity sensor. All entities become *unavailable* when the hub loses its broker connection. This works through the MQTT Last Will message. A button's event entity is also unavailable while the button is disconnected, unless the button is in passive mode, where disconnecting is normal.
 
 ## Install
 
@@ -96,9 +96,18 @@ actions:
       entity_id: light.kitchen
 ```
 
-`button.pressed` needs Home Assistant 2026.12 or later. For a long press or a swipe, use `event.received` with `event_type: long_press`, `swipe_left` and so on.
+`button.pressed` needs Home Assistant 2026.12 or later. For an instant reaction, use `event.received` with `event_type: press_start`. For a long press or a swipe, use it with `event_type: long_press`, `swipe_left` and so on.
 
-**Upgrading from 3.x:** the event entities now report a double press as `multi_press` with `press_count: 2`, Home Assistant's standard event type, instead of `double_press`. Change automations that look for `double_press` in `event_type`. Device triggers and the `action` topics still use `double_press`.
+Every press fires several events (`press_start`, `press_end`, then the kind of press), so don't use a plain `state` trigger on the event entity.
+
+**Upgrading from 4.x:**
+
+- All buttons now share the topic `<base>/event`, which carries Flic's own event objects. The `<button>/event`, `<button>/action`, `small/event` and `small/action` topics are gone.
+- `press` and `release` are now `press_start` and `press_end`, Home Assistant's standard names, and are always sent.
+- The entity attributes are now Flic's: `wasQueued` instead of `queued`, and `buttonNumber` (0 = big, 1 = small) instead of `button`.
+- The `clickMode` and `pressRelease` settings are gone. They are ignored if they are still in the hub's `config.js`.
+
+**Upgrading from 3.x:** also change automations that look for `double_press` in `event_type`. It is now `multi_press` with `press_count: 2`.
 
 Device triggers can also be picked in the automation editor: **Device → Kitchen → "First button" double pressed**.
 
@@ -110,9 +119,8 @@ Device triggers can also be picked in the automation editor: **Device → Kitche
 |---|---|---|
 | `<base>/status` | `online` / `offline` (Last Will) | yes |
 | `<base>/<button>/state` | `{"connected":true,"ready":true,"battery":87,"battery_updated":"…","name":"Kitchen","serial_number":"…","color":"white","firmware":10,"passive_mode":false,"bdaddr":"…"}` | yes |
-| `<base>/<button>/event` | `{"event_type":"single_press"}`, or `{"event_type":"multi_press","press_count":2}` for a double press, plus `"queued":true,"age":3` for presses that arrived late, and `"button"`/`"orientation"` on a Duo | no |
-| `<base>/<button>/action` | `single_press` / `double_press` / `long_press` / `press` / `release` / `swipe_*` | no |
-| `<base>/<button>/small/event`, `…/small/action` | the same, for a Duo's small button | no |
+| `<base>/event` | Flic's event object plus the event's name, for every button: `{"event":"buttonSingleOrDoubleClickOrHold","bdaddr":"80:e4:…","isSingleClick":false,"isDoubleClick":true,"isHold":false,"wasQueued":false,"age":0,"buttonNumber":0,…}`. `event` can also be `buttonDown` or `buttonUp` | no |
+| `<base>/availability` | `{"80:e4:…":"online","90:88:…":"offline"}`: every button, updated on `buttonReady` and `buttonDisconnected` | yes |
 | `<base>/virtual/<id>/state` | `{"type":"Light","id":"Living Room","brightness":0.42,"last_button":"…"}` (values 0–1) | yes |
 | `<base>/virtual/<id>/set` | `{"brightness":0.7}`: sets the Twist's value (0–1) | — |
 | `<base>/virtual/<id>/remove` | any payload: forget a virtual device you deleted in the Flic app | — |
@@ -127,7 +135,8 @@ These topics can also be used from Node-RED or other tools.
 - **Renaming** a button in the Flic app updates the device name in Home Assistant, unless you renamed the device in Home Assistant yourself.
 - **Removing** a button from the hub removes its device from Home Assistant. Buttons removed while the module was stopped are cleaned up at the next start.
 - **Queued presses:** a button that was out of range, or is in passive mode, sends its stored presses when it reconnects. `maxQueuedAge` sets the hub's `buttons.maxAge`, so the hub drops older presses (default 15 s).
-- **clickMode `full`** reports single presses about 0.5 s late, because the hub waits to see if a double press follows. Use `fast` for instant single presses without double press.
+- **One event topic for all buttons:** the discovery message gives each entity and device trigger a `value_template` that picks out its own button by `bdaddr` and `buttonNumber`, and translates Flic's event to a Home Assistant event type. Other events render to `{}`, which Home Assistant ignores.
+- **Single presses** are reported about 0.5 s late, because the hub waits to see if a double press follows. `press_start` is instant.
 - **MQTT 5 message properties:** every message is marked as UTF-8 text (Payload Format Indicator). JSON messages also carry `Content-Type: application/json`. Press events and app messages expire at the broker after 60 seconds (Message Expiry Interval), so a client that reconnects to an old session never gets a stale press. Retained state never expires.
 - **Broker limits:** the module follows the limits the broker sends when it connects: Receive Maximum (extra QoS 1 messages wait in a queue), Maximum QoS, Retain Available, Maximum Packet Size and Server Keep Alive. If the broker refuses the Last Will's QoS or retain flag, the module lowers them and connects again. The broker's reason codes and reason strings are written to the hub's console.
 - If the broker is unreachable, presses are not stored. The module reconnects with back-off, from 2 s up to 60 s.
@@ -158,7 +167,7 @@ It also only speaks MQTT 3.1.1. `mqttclient.js` is a small MQTT 5.0 client with 
 
 Only `main.js`, `mqttclient.js` and `config.js` go on the hub. The rest of the repository is for testing.
 
-The tests run the module in Node.js against a real MQTT 5 broker (Mosquitto). The hub's `buttons`, `datastore`, `hubinfo`, `flicapp` and `mdns` modules are replaced by fakes shaped like the Flic Hub Studio documentation. The tests need Node.js 18 or later, plus `mosquitto`, `mosquitto_passwd` and `openssl` on the PATH (on Debian or Ubuntu: `apt install mosquitto mosquitto-clients openssl`).
+The tests run the module in Node.js against a real MQTT 5 broker (Mosquitto). The hub's `buttons`, `datastore`, `hubinfo`, `flicapp` and `mdns` modules are replaced by fakes shaped like the Flic Hub Studio documentation. The tests need Node.js 18 or later, plus `mosquitto`, `mosquitto_passwd` and `openssl` on the PATH, and Python 3 with Jinja2 to check the templates (on Debian or Ubuntu: `apt install mosquitto mosquitto-clients openssl python3-jinja2`).
 
 ```bash
 npm install

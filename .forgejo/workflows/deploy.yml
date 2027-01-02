@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: https://data.forgejo.org/actions/checkout@v4
       - name: Install the test broker
-        run: apt-get update && apt-get install -y --no-install-recommends mosquitto openssl
+        run: apt-get update && apt-get install -y --no-install-recommends mosquitto openssl python3-jinja2
       - run: npm ci
       - run: npm test
       - name: Deploy

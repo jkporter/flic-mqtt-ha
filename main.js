@@ -11,8 +11,8 @@
 // address in lower case without colons:
 //   <base>/status                 online | offline                      retained, Last Will
 //   <base>/<button>/state         {"connected":true,"battery":87,...}   retained
-//   <base>/<button>/event         {"event_type":"single_press",...}     (Duo small button: <button>/small/event)
-//   <base>/<button>/action        single_press | double_press | ...     (Duo small button: <button>/small/action)
+//   <base>/event                  {"event":"buttonDown","bdaddr":"...",...}  Flic's own event objects, all buttons
+//   <base>/availability           {"<bdaddr>":"online",...}            retained, all buttons
 //   <base>/virtual/<id>/state     {"brightness":0.5,...}                retained
 //   <base>/virtual/<id>/set       {"brightness":0.7}                    from Home Assistant
 //   <base>/virtual/<id>/remove    any payload: forget the virtual device
@@ -25,7 +25,7 @@ const hubinfo = require("hubinfo");
 const config = require("./config");
 const { Client } = require("./mqttclient");
 
-const VERSION = "4.0.0";
+const VERSION = "5.0.0";
 const ORIGIN = { name: "flic-mqtt-ha", sw: VERSION };
 
 let flicapp = null;
@@ -37,35 +37,56 @@ const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9_-]/g, "_");
 const hubId = config.hubId || slug(hubinfo.serialNumber || "flichub");
 const base = `${config.baseTopic}/${hubId}`;
 const statusTopic = `${base}/status`;
+const eventTopic = `${base}/event`;
+const availabilityTopic = `${base}/availability`;
 const birthTopic = `${config.discoveryPrefix}/status`;
 const hubIdent = `flic_hub_${hubId}`;
 const avty = [{ t: statusTopic }];
 
 const lastState = {};      // id -> last published state JSON
 const lastDiscovery = {};  // id -> last published discovery JSON
+const ready = {};          // bdaddr -> true if the button can deliver presses
+let lastAvailability = null;
 let duoButtons = [];       // ids of buttons seen to be a Flic Duo
 let virtualDevices = {};   // vid -> {type, id, values}
 let cleanupUntil = 0;
 
 const idOf = (bdaddr) => String(bdaddr).replace(/:/g, "").toLowerCase();
-const buttonTopic = (bdaddr, leaf, small) => `${base}/${idOf(bdaddr)}/${small ? "small/" : ""}${leaf}`;
+const stateTopic = (bdaddr) => `${base}/${idOf(bdaddr)}/state`;
 const discoveryTopic = (objectId) => `${config.discoveryPrefix}/device/${objectId}/config`;
 const isDuo = (bdaddr) => duoButtons.includes(idOf(bdaddr));
 const displayName = (b) => b.name || `Flic ${b.serialNumber || idOf(b.bdaddr)}`;
 
-// Press types, as sent on the action topics and used by the device triggers.
-function pressTypes(duo) {
-  const t = ["single_press"];
-  if (config.clickMode !== "fast") t.push("double_press");
-  t.push("long_press");
-  if (config.pressRelease) t.push("press", "release");
+function eventTypes(duo) {
+  const t = ["single_press", "multi_press", "long_press", "press_start", "press_end"];
   if (duo) t.push("swipe_left", "swipe_right", "swipe_up", "swipe_down");
   return t;
 }
 
-// Event entities report a double press as Home Assistant's standard "multi_press"
-// with a press_count, which its "button pressed" trigger needs.
-const eventTypes = (duo) => pressTypes(duo).map((t) => (t === "double_press" ? "multi_press" : t));
+// ----------------------------------------------------------------- templates
+//
+// All buttons share one event topic, which carries Flic's event objects as they
+// are. These templates run in Home Assistant: each one picks out the events of
+// its own button and translates them to Home Assistant's event types.
+
+const isMine = (b, small) =>
+  `e.bdaddr == '${b.bdaddr}' and e.buttonNumber | default(0) ${small ? "==" : "!="} 1`;
+
+// Sets t to the event type, or to '' for a gesture that Flic did not recognize.
+const SET_TYPE =
+  "{% set g = e.gesture | default(none) %}" +
+  "{% set t = 'press_start' if e.event == 'buttonDown' else 'press_end' if e.event == 'buttonUp'" +
+  " else '' if g == 'unrecognized' else 'swipe_' ~ g if g" +
+  " else 'long_press' if e.isHold else 'multi_press' if e.isDoubleClick else 'single_press' %}";
+
+// Home Assistant ignores an event that renders to {}.
+const eventTemplate = (b, small) =>
+  `{% set e = value_json %}{% set t = '' %}{% if ${isMine(b, small)} %}${SET_TYPE}{% endif %}` +
+  "{% if not t %}{}{% elif t == 'multi_press' %}{{ dict(e, event_type=t, press_count=2) | to_json }}" +
+  "{% else %}{{ dict(e, event_type=t) | to_json }}{% endif %}";
+
+const triggerTemplate = (b, small) =>
+  `{% set e = value_json %}{% if ${isMine(b, small)} %}${SET_TYPE}{{ t }}{% endif %}`;
 
 // ----------------------------------------------------------------- persistence
 
@@ -111,7 +132,13 @@ const EVENT_EXPIRY = 60;
 function buttonDiscovery(b) {
   const id = idOf(b.bdaddr);
   const duo = isDuo(b.bdaddr);
-  const stateT = buttonTopic(b.bdaddr, "state");
+  const stateT = stateTopic(b.bdaddr);
+  // A button in passive mode disconnects whenever it is idle and reconnects to
+  // deliver a press, so it only depends on the hub.
+  const buttonAvty = b.passiveMode ? { avty } : {
+    avty: avty.concat({ t: availabilityTopic, val_tpl: `{{ value_json['${b.bdaddr}'] | default('offline') }}` }),
+    avty_mode: "all"
+  };
 
   const dev = {
     ids: [`flic_${id}`],
@@ -126,15 +153,15 @@ function buttonDiscovery(b) {
 
   const cmps = {};
   // name: null makes this the device's main entity, named after the device.
-  cmps[`${id}_button`] = {
+  cmps[`${id}_button`] = Object.assign({
     p: "event", name: duo ? "Big button" : null, uniq_id: `flic_${id}_button`,
-    dev_cla: "button", evt_typ: eventTypes(duo), stat_t: buttonTopic(b.bdaddr, "event"), avty
-  };
+    dev_cla: "button", evt_typ: eventTypes(duo), stat_t: eventTopic, val_tpl: eventTemplate(b, false)
+  }, buttonAvty);
   if (duo) {
-    cmps[`${id}_small_button`] = {
+    cmps[`${id}_small_button`] = Object.assign({
       p: "event", name: "Small button", uniq_id: `flic_${id}_small_button`,
-      dev_cla: "button", evt_typ: eventTypes(true), stat_t: buttonTopic(b.bdaddr, "event", true), avty
-    };
+      dev_cla: "button", evt_typ: eventTypes(true), stat_t: eventTopic, val_tpl: eventTemplate(b, true)
+    }, buttonAvty);
   }
   cmps[`${id}_battery`] = {
     p: "sensor", name: "Battery", uniq_id: `flic_${id}_battery`,
@@ -149,18 +176,18 @@ function buttonDiscovery(b) {
 
   // Device triggers. Entries no longer wanted are sent with only "p" once, which removes them.
   const triggerTypes = {
-    single_press: "button_short_press", double_press: "button_double_press", long_press: "button_long_press",
+    single_press: "button_short_press", multi_press: "button_double_press", long_press: "button_long_press",
     swipe_left: "swipe_left", swipe_right: "swipe_right", swipe_up: "swipe_up", swipe_down: "swipe_down"
   };
-  const types = pressTypes(duo);
+  const types = eventTypes(duo);
   const subButtons = duo ? [["button_1", false], ["button_2", true]] : [["button_1", false]];
   for (const [subtype, small] of [["button_1", false], ["button_2", true]]) {
     for (const ev of Object.keys(triggerTypes)) {
-      const key = `${id}_trigger_${small ? "small_" : ""}${ev}`;
+      const key = `${id}_trigger_${small ? "small_" : ""}${ev === "multi_press" ? "double_press" : ev}`;
       const wanted = config.deviceTriggers && types.includes(ev) && subButtons.some(([s]) => s === subtype);
       if (wanted) {
         cmps[key] = {
-          p: "device_automation", atype: "trigger", t: buttonTopic(b.bdaddr, "action", small),
+          p: "device_automation", atype: "trigger", t: eventTopic, val_tpl: triggerTemplate(b, small),
           pl: ev, type: triggerTypes[ev], stype: subtype
         };
       } else if (lastDiscovery[id] && lastDiscovery[id].includes(`"${key}"`)) {
@@ -241,7 +268,17 @@ function publishState(b, force) {
     bdaddr: b.bdaddr
   });
   if (!force && lastState[id] === json) return;
-  if (pub(buttonTopic(b.bdaddr, "state"), json, true)) lastState[id] = json;
+  if (pub(stateTopic(b.bdaddr), json, true)) lastState[id] = json;
+}
+
+// One retained message with every button, so that Home Assistant gets the status
+// of all of them when it starts. A retained single event would only give the last one.
+function publishAvailability(force) {
+  const map = {};
+  for (const a of Object.keys(ready).sort()) map[a] = ready[a] ? "online" : "offline";
+  const json = JSON.stringify(map);
+  if (!force && lastAvailability === json) return;
+  if (pub(availabilityTopic, json, true)) lastAvailability = json;
 }
 
 function publishVirtual(vid, force) {
@@ -253,7 +290,11 @@ function publishVirtual(vid, force) {
 function publishAll(force) {
   if (!mqtt.connected) return;
   pub(discoveryTopic(hubIdent), JSON.stringify(hubDiscovery()), true);
-  for (const b of buttons.getButtons()) {
+  const all = buttons.getButtons();
+  for (const a of Object.keys(ready)) delete ready[a];
+  for (const b of all) ready[b.bdaddr] = !!b.ready;
+  publishAvailability(force);
+  for (const b of all) {
     publishDiscovery(b, force);
     publishState(b, force);
   }
@@ -291,51 +332,48 @@ function markDuo(ev) {
   }
 }
 
-function sendPress(ev, type) {
+// Publishes Flic's event object as it is, plus the event's name, which the object
+// itself does not contain.
+function sendEvent(name, ev) {
   markDuo(ev);
-  const small = ev.buttonNumber === 1;
-  if (ev.gesture === "unrecognized") {
-    console.log(`Ignoring unrecognized gesture from ${ev.bdaddr}`);
-    return;
-  }
-  if (ev.gesture && type !== "press" && type !== "release") type = `swipe_${ev.gesture}`;
-
-  const payload = type === "double_press" ? { event_type: "multi_press", press_count: 2 } : { event_type: type };
-  if (isDuo(ev.bdaddr)) payload.button = small ? "small" : "big";
-  if (ev.wasQueued) {
-    payload.queued = true;
-    payload.age = ev.age;
-  }
-  if (ev.orientation) payload.orientation = ev.orientation;
   if (!mqtt.connected) {
-    console.log(`MQTT offline, dropped ${type} from ${ev.bdaddr}`);
+    console.log(`MQTT offline, dropped ${name} from ${ev.bdaddr}`);
     return;
   }
-  mqtt.publish(buttonTopic(ev.bdaddr, "event", small), JSON.stringify(payload),
+  mqtt.publish(eventTopic, JSON.stringify(Object.assign({ event: name }, ev)),
     { qos: 1, contentType: "application/json", expiry: EVENT_EXPIRY });
-  if (config.deviceTriggers) {
-    mqtt.publish(buttonTopic(ev.bdaddr, "action", small), type, { qos: 1, expiry: EVENT_EXPIRY });
-  }
 }
 
 buttons.maxAge = config.maxQueuedAge > 0 ? config.maxQueuedAge : null;
 
-if (config.clickMode === "fast") {
-  buttons.on("buttonClickOrHold", (ev) => sendPress(ev, ev.isHold ? "long_press" : "single_press"));
-} else {
-  buttons.on("buttonSingleOrDoubleClickOrHold", (ev) =>
-    sendPress(ev, ev.isHold ? "long_press" : ev.isDoubleClick ? "double_press" : "single_press"));
-}
-if (config.pressRelease) {
-  buttons.on("buttonDown", (ev) => sendPress(ev, "press"));
-  buttons.on("buttonUp", (ev) => sendPress(ev, "release"));
+for (const name of ["buttonDown", "buttonUp", "buttonSingleOrDoubleClickOrHold"]) {
+  buttons.on(name, (ev) => sendEvent(name, ev));
 }
 
-const bdaddrOf = (ev) => (ev && ev.button ? ev.button.bdaddr : ev && ev.bdaddr);
-for (const name of ["buttonAdded", "buttonUpdated", "buttonConnected", "buttonReady", "buttonDisconnected"]) {
-  buttons.on(name, (ev) => refreshButton(bdaddrOf(ev)));
+// ----------------------------------------------------------------- discovery and availability events
+
+for (const name of ["buttonAdded", "buttonUpdated"]) {
+  buttons.on(name, (ev) => {
+    const b = buttons.getButton(ev.button.bdaddr) || ev.button;
+    ready[b.bdaddr] = !!b.ready;
+    publishAvailability(false);
+    refreshButton(b.bdaddr);
+  });
 }
-buttons.on("buttonDeleted", (ev) => removeButton(idOf(ev.bdaddr)));
+buttons.on("buttonDeleted", (ev) => {
+  removeButton(idOf(ev.bdaddr));
+  delete ready[ev.bdaddr];
+  publishAvailability(false);
+});
+
+// buttonConnected is not used: presses can only arrive after buttonReady.
+for (const [name, isReady] of [["buttonReady", true], ["buttonDisconnected", false]]) {
+  buttons.on(name, (ev) => {
+    ready[ev.bdaddr] = isReady;
+    publishAvailability(false);
+    refreshButton(ev.bdaddr); // battery level and the Connected sensor
+  });
+}
 
 // ----------------------------------------------------------------- Flic app (Twist virtual devices)
 
