@@ -10,7 +10,7 @@ One device per Flic button. Each is linked to a "Flic Hub" device and has:
 
 | Entity | Type | Notes |
 |---|---|---|
-| *(button name)* | `event`, device class `button` | `event_type`: `single_press`, `double_press`, `long_press` (plus `press` / `release` if enabled) |
+| *(button name)* | `event`, device class `button` | `event_type`: `single_press`, `multi_press` (a double press, with `press_count: 2`), `long_press` (plus `press` / `release` if enabled) |
 | Battery | `sensor`, device class `battery`, % | diagnostic |
 | Connected | `binary_sensor`, device class `connectivity` | diagnostic; its attributes hold the full button state (colour, passive mode, firmware, …) |
 | Device triggers | `device_automation` | "First button short pressed / double pressed / long pressed", if `deviceTriggers` is on |
@@ -85,19 +85,20 @@ Using the event entity:
 
 ```yaml
 triggers:
-  - trigger: state
-    entity_id: event.kitchen
-    not_from: unavailable
-conditions:
-  - condition: state
-    entity_id: event.kitchen
-    attribute: event_type
-    state: double_press
+  - trigger: button.pressed
+    target:
+      entity_id: event.kitchen
+    options:
+      press_count: 2   # omit for a single press
 actions:
   - action: light.toggle
     target:
       entity_id: light.kitchen
 ```
+
+`button.pressed` needs Home Assistant 2026.12 or later. For a long press or a swipe, use `event.received` with `event_type: long_press`, `swipe_left` and so on.
+
+**Upgrading from 3.x:** the event entities now report a double press as `multi_press` with `press_count: 2`, Home Assistant's standard event type, instead of `double_press`. Change automations that look for `double_press` in `event_type`. Device triggers and the `action` topics still use `double_press`.
 
 Device triggers can also be picked in the automation editor: **Device → Kitchen → "First button" double pressed**.
 
@@ -109,7 +110,7 @@ Device triggers can also be picked in the automation editor: **Device → Kitche
 |---|---|---|
 | `<base>/status` | `online` / `offline` (Last Will) | yes |
 | `<base>/<button>/state` | `{"connected":true,"ready":true,"battery":87,"battery_updated":"…","name":"Kitchen","serial_number":"…","color":"white","firmware":10,"passive_mode":false,"bdaddr":"…"}` | yes |
-| `<base>/<button>/event` | `{"event_type":"double_press"}`, plus `"queued":true,"age":3` for presses that arrived late, and `"button"`/`"orientation"` on a Duo | no |
+| `<base>/<button>/event` | `{"event_type":"single_press"}`, or `{"event_type":"multi_press","press_count":2}` for a double press, plus `"queued":true,"age":3` for presses that arrived late, and `"button"`/`"orientation"` on a Duo | no |
 | `<base>/<button>/action` | `single_press` / `double_press` / `long_press` / `press` / `release` / `swipe_*` | no |
 | `<base>/<button>/small/event`, `…/small/action` | the same, for a Duo's small button | no |
 | `<base>/virtual/<id>/state` | `{"type":"Light","id":"Living Room","brightness":0.42,"last_button":"…"}` (values 0–1) | yes |

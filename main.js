@@ -25,7 +25,7 @@ const hubinfo = require("hubinfo");
 const config = require("./config");
 const { Client } = require("./mqttclient");
 
-const VERSION = "3.0.1";
+const VERSION = "4.0.0";
 const ORIGIN = { name: "flic-mqtt-ha", sw: VERSION };
 
 let flicapp = null;
@@ -53,7 +53,8 @@ const discoveryTopic = (objectId) => `${config.discoveryPrefix}/device/${objectI
 const isDuo = (bdaddr) => duoButtons.includes(idOf(bdaddr));
 const displayName = (b) => b.name || `Flic ${b.serialNumber || idOf(b.bdaddr)}`;
 
-function eventTypes(duo) {
+// Press types, as sent on the action topics and used by the device triggers.
+function pressTypes(duo) {
   const t = ["single_press"];
   if (config.clickMode !== "fast") t.push("double_press");
   t.push("long_press");
@@ -61,6 +62,10 @@ function eventTypes(duo) {
   if (duo) t.push("swipe_left", "swipe_right", "swipe_up", "swipe_down");
   return t;
 }
+
+// Event entities report a double press as Home Assistant's standard "multi_press"
+// with a press_count, which its "button pressed" trigger needs.
+const eventTypes = (duo) => pressTypes(duo).map((t) => (t === "double_press" ? "multi_press" : t));
 
 // ----------------------------------------------------------------- persistence
 
@@ -147,7 +152,7 @@ function buttonDiscovery(b) {
     single_press: "button_short_press", double_press: "button_double_press", long_press: "button_long_press",
     swipe_left: "swipe_left", swipe_right: "swipe_right", swipe_up: "swipe_up", swipe_down: "swipe_down"
   };
-  const types = eventTypes(duo);
+  const types = pressTypes(duo);
   const subButtons = duo ? [["button_1", false], ["button_2", true]] : [["button_1", false]];
   for (const [subtype, small] of [["button_1", false], ["button_2", true]]) {
     for (const ev of Object.keys(triggerTypes)) {
@@ -295,7 +300,7 @@ function sendPress(ev, type) {
   }
   if (ev.gesture && type !== "press" && type !== "release") type = `swipe_${ev.gesture}`;
 
-  const payload = { event_type: type };
+  const payload = type === "double_press" ? { event_type: "multi_press", press_count: 2 } : { event_type: type };
   if (isDuo(ev.bdaddr)) payload.button = small ? "small" : "big";
   if (ev.wasQueued) {
     payload.queued = true;
