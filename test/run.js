@@ -358,7 +358,7 @@ async function functional(obs) {
   assert.equal(disc.dev.name, "Kitchen");
   assert.equal(disc.dev.mdl, "Flic 2");
   assert.equal(disc.dev.via_device, "flic_hub_lr12-345678");
-  assert.deepEqual(disc.cmps["80e4da700001_button"].evt_typ, ["single_press", "double_press", "long_press", "press", "release"]);
+  assert.deepEqual(disc.cmps["80e4da700001_button"].evt_typ, ["single_press", "multi_press", "long_press", "press", "release"]);
   assert(!disc.cmps["80e4da700001_small_button"]);
   for (const [k, c] of Object.entries(disc.cmps)) {
     assert(c.p, k);
@@ -382,7 +382,9 @@ async function functional(obs) {
   fakeButtons.emit("buttonUp", press({ gesture: null }));
   await sleep(300);
   let evs = find(`${B}/80e4da700001/event`).map((m) => JSON.parse(m.p));
-  assert.deepEqual(evs.map((e) => e.event_type), ["single_press", "double_press", "press", "release"]);
+  assert.deepEqual(evs.map((e) => e.event_type), ["single_press", "multi_press", "press", "release"]);
+  assert.equal(evs[1].press_count, 2);
+  assert.equal(evs[0].press_count, undefined);
   assert.equal(evs[1].age, 3);
   assert.equal(evs[1].queued, true);
   assert.deepEqual(find(`${B}/80e4da700001/action`).map((m) => m.p), ["single_press", "double_press", "press", "release"]);
@@ -408,6 +410,8 @@ async function functional(obs) {
   assert(duo.cmps["80e4da700001_small_button"].evt_typ.includes("swipe_left"));
   assert.equal(duo.cmps["80e4da700001_trigger_small_single_press"].stype, "button_2");
   assert.equal(duo.cmps["80e4da700001_trigger_swipe_up"].type, "swipe_up");
+  assert.equal(duo.cmps["80e4da700001_trigger_small_double_press"].pl, "double_press");
+  assert(duo.cmps["80e4da700001_small_button"].evt_typ.includes("multi_press"));
   const small = JSON.parse(last(`${B}/80e4da700001/small/event`).p);
   assert.equal(small.event_type, "single_press");
   assert.equal(small.button, "small");

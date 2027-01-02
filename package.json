@@ -1,6 +1,6 @@
 {
   "name": "flic-mqtt-ha",
-  "version": "3.0.1",
+  "version": "4.0.0",
   "private": true,
   "description": "Flic Hub Studio module: Flic buttons, Duo and Twist to Home Assistant over MQTT 5.0",
   "license": "MIT",
